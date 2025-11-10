@@ -114,13 +114,13 @@ class ApiTrader:
             pnl_data[key] = {
                 'instId': pos['instId'],
                 'posSide': pos['posSide'],
-                'unrealized_pnl': float(pos.get('upl', 0)),
-                'unrealized_pnl_percent': float(pos.get('uplRatio', 0)) * 100,
-                'current_price': float(pos.get('last', 0)),
-                'avg_price': float(pos.get('avgPx', 0)),
-                'amount': float(pos.get('pos', 0)),
-                'leverage': int(pos.get('lever', 1)),
-                'margin': float(pos.get('imr', 0))  # 初始保证金
+                'unrealized_pnl': float(pos.get('upl') or 0),
+                'unrealized_pnl_percent': (float(pos.get('uplRatio') or 0)) * 100,
+                'current_price': float(pos.get('last') or 0),
+                'avg_price': float(pos.get('avgPx') or 0),
+                'amount': float(pos.get('pos') or 0),
+                'leverage': int(float(pos.get('lever') or 1)),
+                'margin': float(pos.get('imr') or 0)  # 初始保证金
             }
         return pnl_data
     
@@ -152,14 +152,16 @@ class ApiTrader:
                       f"未实现盈亏: ${upl:.2f} ({upl_ratio:.2f}%)")
         print("=" * 80)
 
-    def execute_trade(self, instId: str, action: str, size: str, leverage: str = '10',
+    def execute_trade(self, instId: str, action: str, leverage: str = '10',
+                      amount_usdt: Optional[float] = None, size: Optional[str] = None,
                       reasoning: str = "", timestamp: datetime = None) -> dict:
         """
         执行永续合约交易
         :param instId: 合约ID，如 'BTC-USDT-SWAP'
         :param action: 'long' (开多), 'short' (开空), 'close_long' (平多), 'close_short' (平空)
-        :param size: 交易数量（张数），字符串格式
         :param leverage: 杠杆倍数，字符串格式，默认'10'
+        :param amount_usdt: (开仓用) 交易的USDT金额
+        :param size: (平仓用) 交易数量（张数），字符串格式. 对于平仓,可以是'all'
         :param reasoning: 交易理由
         :param timestamp: 交易时间点 (用于记录)
         :return: 交易结果字典
@@ -167,45 +169,95 @@ class ApiTrader:
         trade_timestamp = timestamp.strftime('%Y-%m-%d %H:%M:%S') if timestamp else datetime.now().strftime('%Y-%m-%d %H:%M:%S')
         
         print(f"\n{'='*80}")
-        print(f"🚀 执行交易: {action.upper()} {size}张 {instId} @ {leverage}x")
+        print(f"🚀 准备执行交易: {action.upper()} {instId} @ {leverage}x")
+        if amount_usdt:
+            print(f"   金额: {amount_usdt} USDT")
+        if size:
+            print(f"   数量: {size} 张")
         print(f"{'='*80}")
         
         if action in ['long', 'short']:
-            return self._open_position(trade_timestamp, instId, action, size, leverage, reasoning)
+            if not amount_usdt:
+                return {'status': 'error', 'message': '开仓操作必须提供 amount_usdt'}
+            return self._open_position(trade_timestamp, instId, action, amount_usdt, leverage, reasoning)
         elif action in ['close_long', 'close_short']:
+            if not size:
+                return {'status': 'error', 'message': '平仓操作必须提供 size'}
             return self._close_position(trade_timestamp, instId, action, size, reasoning)
         else:
             error_msg = f'未知操作: {action}'
             print(f"❌ {error_msg}")
             return {'status': 'error', 'message': error_msg}
 
-    def _open_position(self, timestamp: str, instId: str, action: str, size: str, 
+    def _open_position(self, timestamp: str, instId: str, action: str, amount_usdt: float, 
                        leverage: str, reasoning: str) -> dict:
         """
-        处理开仓逻辑
+        处理开仓逻辑 (下单前获取最新价格并计算张数)
         :param timestamp: 时间戳字符串
         :param instId: 产品ID
         :param action: 'long' 或 'short'
-        :param size: 开仓数量（张数）
+        :param amount_usdt: 开仓的USDT金额
         :param leverage: 杠杆倍数
         :param reasoning: 交易理由
         :return: 交易结果
         """
-        # 检查是否已有同方向持仓
         posSide = 'long' if action == 'long' else 'short'
-        existing_pos = self.get_position(instId, posSide)
+        side = 'buy' if action == 'long' else 'sell'
+
+        # 1. 下单前获取最新的价格和交易规则
+        print("   Fetching latest ticker and rules before placing order...")
+        ticker = self.okx_trader.get_ticker(instId)
+        if not ticker or 'markPx' not in ticker:
+            return {'status': 'error', 'message': f'无法在下单前获取最新的标记价格 for {instId}'}
         
+        latest_price = float(ticker['markPx'])
+        print(f"   最新标记价格: ${latest_price:.4f}")
+
+        # 从config获取交易规则 (假设已通过其他方式加载到config.py)
+        from config import TRADING_RULES
+        rules = TRADING_RULES.get(instId)
+        if not rules:
+            return {'status': 'error', 'message': f'无法获取 {instId} 的交易规则'}
+        
+        ct_val = float(rules.get('ctVal', 1.0))
+        min_sz = float(rules.get('minSz', 1.0))
+        lot_sz = float(rules.get('lotSz', 1.0))
+
+        # 2. 根据最新价格重新计算下单张数
+        # 张数 = (投入的USDT金额) / (每张合约的价值)
+        # 每张合约的价值 (USDT) = 合约面值(币) * 币的价格(USDT)
+        if latest_price * ct_val == 0:
+            return {'status': 'error', 'message': '计算合约价值时发生除零错误'}
+            
+        calculated_size = amount_usdt / (latest_price * ct_val)
+        
+        # 3. 调整张数以满足最小下单量和数量精度 (lotSz)
+        if calculated_size < min_sz:
+            print(f"⚠️  计算出的张数 {calculated_size:.4f} 小于最小下单量 {min_sz}。无法开仓。")
+            return {'status': 'error', 'message': f'下单数量过小，小于最小下单量 {min_sz} 张'}
+
+        # 向下取整到 lotSz 的倍数
+        # 例如 lotSz=0.01, calculated_size=1.236 -> 1.23
+        # 例如 lotSz=1, calculated_size=1.9 -> 1.0
+        size_adjusted = (calculated_size // lot_sz) * lot_sz
+        final_size_str = f"{size_adjusted:.8f}".rstrip('0').rstrip('.') # 转换为字符串并去除多余的0
+
+        if float(final_size_str) < min_sz:
+            print(f"⚠️  调整精度后的张数 {final_size_str} 小于最小下单量 {min_sz}。无法开仓。")
+            return {'status': 'error', 'message': f'调整精度后下单数量过小，小于最小下单量 {min_sz} 张'}
+
+        print(f"   计算张数: {calculated_size:.4f} -> 调整后: {final_size_str} 张")
+
+        # 检查是否已有同方向持仓
+        existing_pos = self.get_position(instId, posSide)
         if existing_pos:
             pos_size = float(existing_pos.get('pos', 0))
             print(f"⚠️  已存在 {posSide} 持仓: {pos_size} 张，将增加持仓")
         
-        # 确定买卖方向
-        side = 'buy' if action == 'long' else 'sell'
-        
         print(f"📋 开仓参数:")
         print(f"   产品: {instId}")
         print(f"   方向: {posSide.upper()} (side={side})")
-        print(f"   数量: {size} 张")
+        print(f"   数量: {final_size_str} 张 (基于 ${amount_usdt:.2f} USDT 和最新价格)")
         print(f"   杠杆: {leverage}x")
         print(f"   理由: {reasoning}")
         
@@ -215,7 +267,7 @@ class ApiTrader:
             tdMode='isolated',  # 逐仓模式
             side=side,          # 买入开多 / 卖出开空
             ordType='market',   # 市价单
-            sz=size,            # 张数
+            sz=final_size_str,  # 张数
             lever=leverage,     # 杠杆
             posSide=posSide     # 双向持仓模式 - 持仓方向
         )
@@ -230,7 +282,9 @@ class ApiTrader:
                 'action': action,
                 'posSide': posSide,
                 'side': side,
-                'size': size,
+                'size': final_size_str,
+                'amount_usdt': amount_usdt,
+                'price_at_order': latest_price,
                 'leverage': leverage,
                 'reasoning': reasoning,
                 'orderId': order_id,
@@ -243,7 +297,6 @@ class ApiTrader:
             
             print(f"✅ 开仓成功!")
             print(f"   订单ID: {order_id}")
-            print(f"   客户端订单ID: {client_order_id}")
             
             # 等待订单成交
             print("   ⏳ 等待2秒让订单成交...")
@@ -254,7 +307,7 @@ class ApiTrader:
             if updated_pos:
                 pos_size = float(updated_pos.get('pos', 0))
                 avg_px = float(updated_pos.get('avgPx', 0))
-                print(f"   持仓已更新: {pos_size} 张 @ ${avg_px:.2f}")
+                print(f"   持仓已更新: {pos_size} 张 @ ${avg_px:.4f}")
             
             return {
                 'status': 'success',
@@ -302,17 +355,23 @@ class ApiTrader:
         
         print(f"📋 当前持仓:")
         print(f"   {instId} {posSide.upper()}: {current_pos_size} 张")
-        print(f"   均价: ${avg_px:.2f}")
+        print(f"   均价: ${avg_px:.4f}")
         print(f"   未实现盈亏: ${upl:.2f}")
         
         # 确定平仓数量
-        if size == 'all' or float(size) >= current_pos_size:
-            close_size = str(current_pos_size)
+        if size.lower() == 'all' or float(size) >= current_pos_size:
+            close_size = str(int(current_pos_size)) if current_pos_size.is_integer() else str(current_pos_size)
             print(f"   平仓数量: {close_size} 张 (全部)")
         else:
             close_size = size
             print(f"   平仓数量: {close_size} 张 (部分)")
         
+        # 获取最新价格用于记录
+        ticker = self.okx_trader.get_ticker(instId)
+        latest_price = float(ticker['markPx']) if ticker and 'markPx' in ticker else None
+        if latest_price:
+            print(f"   平仓时最新标记价格: ${latest_price:.4f}")
+
         print(f"\n📋 平仓参数:")
         print(f"   产品: {instId}")
         print(f"   方向: {posSide.upper()} (side={side})")
@@ -342,6 +401,7 @@ class ApiTrader:
                 'size': close_size,
                 'avg_px_before': avg_px,
                 'upl_before': upl,
+                'price_at_order': latest_price,
                 'reasoning': reasoning,
                 'orderId': order_id,
                 'clOrdId': client_order_id,
@@ -353,7 +413,6 @@ class ApiTrader:
             
             print(f"✅ 平仓成功!")
             print(f"   订单ID: {order_id}")
-            print(f"   客户端订单ID: {client_order_id}")
             
             # 等待订单成交
             print("   ⏳ 等待2秒让订单成交...")

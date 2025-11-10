@@ -7,6 +7,7 @@ from typing import Dict, Optional
 import json
 import os
 from datetime import datetime, timedelta
+from decimal import Decimal, ROUND_DOWN
 
 
 class TradingPrecision:
@@ -65,7 +66,7 @@ class TradingPrecision:
     def fetch_instrument_info(self, instId: str) -> Optional[Dict]:
         """
         通过API获取交易对的精度信息
-        :param instId: 交易对ID
+        :param instId: 交易对ID (如 BTC-USDT 或 BTC-USDT-SWAP)
         :return: 精度信息字典
         """
         if not self.collector:
@@ -73,10 +74,16 @@ class TradingPrecision:
             return None
         
         try:
+            # 根据instId判断产品类型
+            # SWAP合约以-SWAP结尾，现货不带-SWAP
+            if instId.endswith('-SWAP'):
+                inst_type = 'SWAP'
+            else:
+                inst_type = 'SPOT'
+            
             # 使用OKX API获取instruments信息
-            # 现货产品类型为SPOT
             result = self.collector.public_api.get_instruments(
-                instType='SPOT',
+                instType=inst_type,
                 instId=instId
             )
             
@@ -84,14 +91,15 @@ class TradingPrecision:
                 instrument = result['data'][0]
                 
                 precision_info = {
+                    'instType': inst_type,  # 记录产品类型
                     'tickSz': float(instrument.get('tickSz', '0.01')),  # 价格最小变动单位
                     'lotSz': float(instrument.get('lotSz', '0.00001')),  # 数量最小变动单位
                     'minSz': float(instrument.get('minSz', '0.001')),  # 最小下单数量
-                    'ctVal': instrument.get('ctVal', '1'),  # 合约面值（现货为1）
+                    'ctVal': instrument.get('ctVal', '1') if instrument.get('ctVal') else '1',  # 合约面值（现货为1）
                     'ctValCcy': instrument.get('ctValCcy', ''),  # 合约面值币种
                 }
                 
-                print(f"✅ {instId} 精度信息: tickSz={precision_info['tickSz']}, "
+                print(f"✅ {instId} ({inst_type}) 精度信息: tickSz={precision_info['tickSz']}, "
                       f"lotSz={precision_info['lotSz']}, minSz={precision_info['minSz']}")
                 
                 return precision_info
@@ -140,21 +148,13 @@ class TradingPrecision:
         precision = self.get_precision(instId)
         tick_size = precision['tickSz']
         
+        # 使用Decimal避免浮点数精度问题
+        price_decimal = Decimal(str(price))
+        tick_decimal = Decimal(str(tick_size))
+        
         # 将价格调整为tickSz的整数倍
-        formatted_price = round(price / tick_size) * tick_size
-        
-        # 确定小数位数（处理科学计数法）
-        if tick_size >= 1:
-            decimals = 0
-        else:
-            # 将科学计数法转换为小数字符串
-            tick_str = f"{tick_size:.18f}".rstrip('0')
-            if '.' in tick_str:
-                decimals = len(tick_str.split('.')[1])
-            else:
-                decimals = 0
-        
-        formatted_price = round(formatted_price, decimals)
+        multiplier = (price_decimal / tick_decimal).quantize(Decimal('1'), rounding=ROUND_DOWN)
+        formatted_price = float(multiplier * tick_decimal)
         
         return formatted_price
     
@@ -169,21 +169,14 @@ class TradingPrecision:
         lot_size = precision['lotSz']
         min_size = precision['minSz']
         
+        # 使用Decimal避免浮点数精度问题
+        size_decimal = Decimal(str(size))
+        lot_decimal = Decimal(str(lot_size))
+        min_decimal = Decimal(str(min_size))
+        
         # 将数量调整为lotSz的整数倍
-        formatted_size = round(size / lot_size) * lot_size
-        
-        # 确定小数位数（处理科学计数法）
-        if lot_size >= 1:
-            decimals = 0
-        else:
-            # 将科学计数法转换为小数字符串
-            lot_str = f"{lot_size:.18f}".rstrip('0')
-            if '.' in lot_str:
-                decimals = len(lot_str.split('.')[1])
-            else:
-                decimals = 0
-        
-        formatted_size = round(formatted_size, decimals)
+        multiplier = (size_decimal / lot_decimal).quantize(Decimal('1'), rounding=ROUND_DOWN)
+        formatted_size = float(multiplier * lot_decimal)
         
         # 确保不小于最小数量
         if formatted_size < min_size:

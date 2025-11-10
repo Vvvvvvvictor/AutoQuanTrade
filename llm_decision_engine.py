@@ -39,64 +39,7 @@ class LLMDecisionEngine:
     def call_llm(self, market_data: Dict) -> List[Dict]:
         """
         调用LLM获取交易决策
-        :param market_data: 市场数据字典
-        :return: 交易决策列表
-        """
-        # 构建提示词
-        prompt = self._build_prompt(market_data)
-        
-        # 保存输入JSON到cache文件夹
-        timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
-        cache_dir = '/afs/cern.ch/user/j/jiehan/private/AutoQuanTrade/cache'
-        
-        # 保存输入的提示词
-        input_file = f'{cache_dir}/llm_input_{timestamp}.txt'
-        try:
-            with open(input_file, 'w', encoding='utf-8') as f:
-                f.write(prompt)
-            print(f"💾 输入已保存: {input_file}")
-        except Exception as e:
-            print(f"⚠️ 保存输入失败: {e}")
-        
-        print(f"\n🤖 正在调用 {self.provider} LLM...")
-        print(f"   提示词长度: {len(prompt)} 字符")
-        
-        try:
-            if self.provider == 'openai':
-                response = self._call_openai(prompt)
-            elif self.provider == 'deepseek':
-                # DeepSeek使用兼容OpenAI的API
-                response = self._call_openai(prompt)
-            elif self.provider == 'anthropic':
-                response = self._call_anthropic(prompt)
-            elif self.provider == 'ollama':
-                response = self._call_ollama(prompt)
-            else:
-                raise ValueError(f"不支持的LLM提供商: {self.provider}")
-            
-            # 保存LLM原始响应到cache文件夹
-            output_file = f'{cache_dir}/llm_output_{timestamp}.txt'
-            try:
-                with open(output_file, 'w', encoding='utf-8') as f:
-                    f.write(response)
-                print(f"💾 输出已保存: {output_file}")
-            except Exception as e:
-                print(f"⚠️ 保存输出失败: {e}")
-            
-            # 解析响应
-            decisions = self._parse_response(response)
-            
-            print(f"✅ LLM返回 {len(decisions)} 个交易决策")
-            return decisions
-            
-        except Exception as e:
-            print(f"❌ LLM调用失败: {e}")
-            return []
-    
-    def call_llm_with_raw_prompt(self, market_data: Dict) -> List[Dict]:
-        """
-        直接使用原始文本prompt调用LLM，用于enhanced_backtester
-        :param market_data: 包含 'market_analysis' 纯文本的市场数据
+        :param market_data: 包含 'market_analysis' 纯文本或 'prompt_header' 的市场数据
         :return: 交易决策列表
         """
         # 系统指令
@@ -136,41 +79,22 @@ class LLMDecisionEngine:
 请分析以上所有信息，返回交易决策JSON数组。
 注意：你的可用余额只有 ${balance:.2f} USDT，请确保这次所有交易的 amount_usdt 之和不超过此金额。
 """
-        else:
-            # 旧逻辑：为向后兼容而保留
-            prompt = f"""
-{system_instruction}
 
-【当前时间】
-{timestamp}
-
-【账户状态】
-可用余额: ${balance:.2f} USDT
-
-【当前持仓】
-{position_summary}
-
-【市场数据和分析】
-{market_analysis}
-
-请分析以上所有信息，返回交易决策JSON数组。
-注意：你的可用余额只有 ${balance:.2f} USDT，请确保这次所有交易的 amount_usdt 之和不超过此金额。
-"""
         prompt = prompt.strip()
         
         # 保存输入
         cache_dir = '/afs/cern.ch/user/j/jiehan/private/AutoQuanTrade/cache'
-        input_file = f'{cache_dir}/llm_input_raw_{datetime.now().strftime("%Y%m%d_%H%M%S")}.txt'
+        input_file = f'{cache_dir}/llm_input_{datetime.now().strftime("%Y%m%d_%H%M%S")}.txt'
         try:
             with open(input_file, 'w', encoding='utf-8') as f:
                 f.write(prompt)
-            print(f"💾 原始输入已保存: {input_file}")
+            print(f"💾 输入已保存: {input_file}")
         except Exception as e:
-            print(f"⚠️ 保存原始输入失败: {e}")
+            print(f"⚠️ 保存输入失败: {e}")
             
-        print(f"\n🤖 正在使用原始prompt调用 {self.provider} LLM...")
+        print(f"\n🤖 正在调用 {self.provider} LLM...")
         print(f"   提示词长度: {len(prompt)} 字符")
-
+        exit()
         try:
             if self.provider == 'openai':
                 response = self._call_openai(prompt)
@@ -184,73 +108,22 @@ class LLMDecisionEngine:
                 raise ValueError(f"不支持的LLM提供商: {self.provider}")
             
             # 保存输出
-            output_file = f'{cache_dir}/llm_output_raw_{datetime.now().strftime("%Y%m%d_%H%M%S")}.txt'
+            output_file = f'{cache_dir}/llm_output_{datetime.now().strftime("%Y%m%d_%H%M%S")}.txt'
             try:
                 with open(output_file, 'w', encoding='utf-8') as f:
                     f.write(response)
-                print(f"💾 原始输出已保存: {output_file}")
+                print(f"💾 输出已保存: {output_file}")
             except Exception as e:
-                print(f"⚠️ 保存原始输出失败: {e}")
+                print(f"⚠️ 保存输出失败: {e}")
             
-            decisions = self._parse_response(response)
+            balance = market_data.get('balance', 0)
+            decisions = self._parse_response(response, balance)
             print(f"✅ LLM返回 {len(decisions)} 个交易决策")
             return decisions
             
         except Exception as e:
             print(f"❌ LLM调用失败: {e}")
             return []
-    
-    def _build_prompt(self, market_data: Dict) -> str:
-        """
-        构建LLM提示词
-        :param market_data: 市场数据
-        :return: 提示词字符串
-        """
-        # 系统指令(如果market_data中没有提供,使用默认的)
-        system_instruction = market_data.get('system_instruction', '')
-        if not system_instruction:
-            system_instruction = get_system_prompt()
-        
-        # 当前时间
-        timestamp = market_data.get('timestamp', datetime.now().strftime('%Y-%m-%d %H:%M:%S'))
-        
-        # 账户余额信息
-        balance = market_data.get('balance', 0)
-        
-        # 持仓信息
-        positions = market_data.get('current_positions', {})
-        
-        # 市场数据摘要（包含详细的市场情绪分析）
-        trading_pairs = market_data.get('trading_pairs', [])
-        
-        # 提取当前价格字典（用于计算实时市值）
-        current_prices = {}
-        for pair in trading_pairs:
-            current_prices[pair.get('instId')] = pair.get('current_price', 0)
-        
-        position_summary = self._format_positions(positions, balance, current_prices)
-        market_summary = self._format_market_data(trading_pairs)
-        
-        # 组装完整提示词
-        prompt = f"""
-{system_instruction}
-
-【当前时间】
-{timestamp}
-
-【账户状态】
-可用余额: ${balance:.2f} USDT
-
-【当前持仓】
-{position_summary}
-
-【市场数据】
-{market_summary}
-
-请分析以上数据,返回交易决策JSON数组。
-注意：你的可用余额只有 ${balance:.2f} USDT，请确保这次所有交易的 amount_usdt 之和不超过此金额。
-"""
-        return prompt.strip()
     
     def _format_positions(self, positions, balance: float = 0, current_prices: dict = None) -> str:
         """
@@ -351,131 +224,131 @@ class LLMDecisionEngine:
             
             # 获取各时间周期的指标
             indicators_1m = pair.get('timeframes', {}).get('1m', {}).get('indicators', {})
-            indicators_15m = pair.get('timeframes', {}).get('15m', {}).get('indicators', {})
-            indicators_1h = pair.get('timeframes', {}).get('1H', {}).get('indicators', {})
+            indicators_5m = pair.get('timeframes', {}).get('5m', {}).get('indicators', {})
+            indicators_30m = pair.get('timeframes', {}).get('30m', {}).get('indicators', {})
             
             # 1分钟指标
             rsi_1m = indicators_1m.get('rsi_14', None)
             ema_12_1m = indicators_1m.get('ema_12', None)
             ema_26_1m = indicators_1m.get('ema_26', None)
             
-            # 15分钟指标
-            rsi_15m = indicators_15m.get('rsi_14', None)
-            macd_line_15m = indicators_15m.get('macd_line', None)
-            macd_signal_15m = indicators_15m.get('macd_signal', None)
-            macd_histogram_15m = indicators_15m.get('macd_histogram', None)
-            bb_upper_15m = indicators_15m.get('bb_upper', None)
-            bb_middle_15m = indicators_15m.get('bb_middle', None)
-            bb_lower_15m = indicators_15m.get('bb_lower', None)
-            atr_15m = indicators_15m.get('atr_14', None)
+            # 5分钟指标
+            rsi_5m = indicators_5m.get('rsi_14', None)
+            macd_line_5m = indicators_5m.get('macd_line', None)
+            macd_signal_5m = indicators_5m.get('macd_signal', None)
+            macd_histogram_5m = indicators_5m.get('macd_histogram', None)
+            bb_upper_5m = indicators_5m.get('bb_upper', None)
+            bb_middle_5m = indicators_5m.get('bb_middle', None)
+            bb_lower_5m = indicators_5m.get('bb_lower', None)
+            atr_5m = indicators_5m.get('atr_14', None)
             
-            # 1小时指标
-            rsi_1h = indicators_1h.get('rsi_14', None)
-            ema_12_1h = indicators_1h.get('ema_12', None)
-            ema_26_1h = indicators_1h.get('ema_26', None)
-            ema_50_1h = indicators_1h.get('ema_50', None)
-            ema_200_1h = indicators_1h.get('ema_200', None)
-            macd_line_1h = indicators_1h.get('macd_line', None)
-            macd_signal_1h = indicators_1h.get('macd_signal', None)
-            macd_histogram_1h = indicators_1h.get('macd_histogram', None)
-            bb_upper_1h = indicators_1h.get('bb_upper', None)
-            bb_middle_1h = indicators_1h.get('bb_middle', None)
-            bb_lower_1h = indicators_1h.get('bb_lower', None)
-            atr_1h = indicators_1h.get('atr_14', None)
-            pattern_1h = indicators_1h.get('pattern', '无明显形态')
+            # 30分钟指标
+            rsi_30m = indicators_30m.get('rsi_14', None)
+            ema_12_30m = indicators_30m.get('ema_12', None)
+            ema_26_30m = indicators_30m.get('ema_26', None)
+            ema_50_30m = indicators_30m.get('ema_50', None)
+            ema_200_30m = indicators_30m.get('ema_200', None)
+            macd_line_30m = indicators_30m.get('macd_line', None)
+            macd_signal_30m = indicators_30m.get('macd_signal', None)
+            macd_histogram_30m = indicators_30m.get('macd_histogram', None)
+            bb_upper_30m = indicators_30m.get('bb_upper', None)
+            bb_middle_30m = indicators_30m.get('bb_middle', None)
+            bb_lower_30m = indicators_30m.get('bb_lower', None)
+            atr_30m = indicators_30m.get('atr_14', None)
+            pattern_30m = indicators_30m.get('pattern', '无明显形态')
             
             # 判断趋势（基于EMA）- 1分钟
             trend_1m = 'N/A'
             if ema_12_1m is not None and ema_26_1m is not None:
                 trend_1m = '上升' if ema_12_1m > ema_26_1m else '下降'
             
-            # 判断趋势 - 15分钟（短期）
-            trend_15m_short = 'N/A'
-            if indicators_15m.get('ema_12') and indicators_15m.get('ema_26'):
-                ema_12_15m = indicators_15m['ema_12']
-                ema_26_15m = indicators_15m['ema_26']
-                trend_15m_short = "短期上升" if ema_12_15m > ema_26_15m else "短期下降"
+            # 判断趋势 - 5分钟（短期）
+            trend_5m_short = 'N/A'
+            if indicators_5m.get('ema_12') and indicators_5m.get('ema_26'):
+                ema_12_5m = indicators_5m['ema_12']
+                ema_26_5m = indicators_5m['ema_26']
+                trend_5m_short = "短期上升" if ema_12_5m > ema_26_5m else "短期下降"
             
-            # 判断趋势 - 1小时（长期）
-            trend_1h = 'N/A'
-            if ema_50_1h is not None and ema_200_1h is not None:
-                trend_1h = '上升趋势' if ema_50_1h > ema_200_1h else '下降趋势'
-            elif ema_12_1h is not None and ema_26_1h is not None:
-                trend_1h = "短期上升" if ema_12_1h > ema_26_1h else "短期下降"
+            # 判断趋势 - 30分钟（长期）
+            trend_30m = 'N/A'
+            if ema_50_30m is not None and ema_200_30m is not None:
+                trend_30m = '上升趋势' if ema_50_30m > ema_200_30m else '下降趋势'
+            elif ema_12_30m is not None and ema_26_30m is not None:
+                trend_30m = "短期上升" if ema_12_30m > ema_26_30m else "短期下降"
             
-            # RSI状态判断 - 15分钟
-            rsi_status_15m = 'N/A'
-            if rsi_15m is not None:
-                if rsi_15m > 70:
-                    rsi_status_15m = "超买(>70), 可能回调"
-                elif rsi_15m < 30:
-                    rsi_status_15m = "超卖(<30), 可能反弹"
-                elif rsi_15m > 60:
-                    rsi_status_15m = "偏强(60-70)"
-                elif rsi_15m < 40:
-                    rsi_status_15m = "偏弱(30-40)"
+            # RSI状态判断 - 5分钟
+            rsi_status_5m = 'N/A'
+            if rsi_5m is not None:
+                if rsi_5m > 70:
+                    rsi_status_5m = "超买(>70), 可能回调"
+                elif rsi_5m < 30:
+                    rsi_status_5m = "超卖(<30), 可能反弹"
+                elif rsi_5m > 60:
+                    rsi_status_5m = "偏强(60-70)"
+                elif rsi_5m < 40:
+                    rsi_status_5m = "偏弱(30-40)"
                 else:
-                    rsi_status_15m = "中性(40-60)"
+                    rsi_status_5m = "中性(40-60)"
             
-            # RSI状态判断 - 1小时
-            rsi_status_1h = 'N/A'
-            if rsi_1h is not None:
-                if rsi_1h > 70:
-                    rsi_status_1h = "超买"
-                elif rsi_1h < 30:
-                    rsi_status_1h = "超卖"
+            # RSI状态判断 - 30分钟
+            rsi_status_30m = 'N/A'
+            if rsi_30m is not None:
+                if rsi_30m > 70:
+                    rsi_status_30m = "超买"
+                elif rsi_30m < 30:
+                    rsi_status_30m = "超卖"
                 else:
-                    rsi_status_1h = "中性"
+                    rsi_status_30m = "中性"
             
-            # MACD状态判断 - 15分钟
-            macd_status_15m = 'N/A'
-            if macd_line_15m is not None and macd_signal_15m is not None and macd_histogram_15m is not None:
-                if macd_line_15m > macd_signal_15m and macd_histogram_15m > 0:
-                    macd_status_15m = "金叉且柱状图为正, 强势看涨"
-                elif macd_line_15m < macd_signal_15m and macd_histogram_15m < 0:
-                    macd_status_15m = "死叉且柱状图为负, 强势看跌"
-                elif macd_histogram_15m > 0:
-                    macd_status_15m = "柱状图为正, 倾向看涨"
+            # MACD状态判断 - 5分钟
+            macd_status_5m = 'N/A'
+            if macd_line_5m is not None and macd_signal_5m is not None and macd_histogram_5m is not None:
+                if macd_line_5m > macd_signal_5m and macd_histogram_5m > 0:
+                    macd_status_5m = "金叉且柱状图为正, 强势看涨"
+                elif macd_line_5m < macd_signal_5m and macd_histogram_5m < 0:
+                    macd_status_5m = "死叉且柱状图为负, 强势看跌"
+                elif macd_histogram_5m > 0:
+                    macd_status_5m = "柱状图为正, 倾向看涨"
                 else:
-                    macd_status_15m = "柱状图为负, 倾向看跌"
+                    macd_status_5m = "柱状图为负, 倾向看跌"
             
-            # MACD状态判断 - 1小时
-            macd_status_1h = 'N/A'
-            if macd_line_1h is not None and macd_signal_1h is not None:
-                macd_status_1h = "金叉(看涨)" if macd_line_1h > macd_signal_1h else "死叉(看跌)"
+            # MACD状态判断 - 30分钟
+            macd_status_30m = 'N/A'
+            if macd_line_30m is not None and macd_signal_30m is not None:
+                macd_status_30m = "金叉(看涨)" if macd_line_30m > macd_signal_30m else "死叉(看跌)"
             
-            # 布林带位置判断 - 15分钟
-            bb_position_15m = 'N/A'
-            if bb_upper_15m and bb_middle_15m and bb_lower_15m:
-                bb_width_15m = bb_upper_15m - bb_lower_15m
-                if price >= bb_upper_15m:
-                    bb_position_15m = "价格突破上轨, 强势但可能过热"
-                elif price <= bb_lower_15m:
-                    bb_position_15m = "价格跌破下轨, 弱势但可能超跌"
-                elif price > bb_middle_15m:
-                    distance = (price - bb_middle_15m) / (bb_upper_15m - bb_middle_15m) * 100
-                    bb_position_15m = f"价格在中轨上方 ({distance:.0f}%接近上轨)"
+            # 布林带位置判断 - 5分钟
+            bb_position_5m = 'N/A'
+            if bb_upper_5m and bb_middle_5m and bb_lower_5m:
+                bb_width_5m = bb_upper_5m - bb_lower_5m
+                if price >= bb_upper_5m:
+                    bb_position_5m = "价格突破上轨, 强势但可能过热"
+                elif price <= bb_lower_5m:
+                    bb_position_5m = "价格跌破下轨, 弱势但可能超跌"
+                elif price > bb_middle_5m:
+                    distance = (price - bb_middle_5m) / (bb_upper_5m - bb_middle_5m) * 100
+                    bb_position_5m = f"价格在中轨上方 ({distance:.0f}%接近上轨)"
                 else:
-                    distance = (bb_middle_15m - price) / (bb_middle_15m - bb_lower_15m) * 100
-                    bb_position_15m = f"价格在中轨下方 ({distance:.0f}%接近下轨)"
+                    distance = (bb_middle_5m - price) / (bb_middle_5m - bb_lower_5m) * 100
+                    bb_position_5m = f"价格在中轨下方 ({distance:.0f}%接近下轨)"
             
-            # 布林带位置判断 - 1小时
-            bb_position_1h = 'N/A'
-            if bb_upper_1h and bb_middle_1h and bb_lower_1h:
-                bb_width_1h = bb_upper_1h - bb_lower_1h
-                bb_pct = (price - bb_lower_1h) / bb_width_1h if bb_width_1h > 0 else 0.5
-                bb_position_1h = "上轨附近" if bb_pct > 0.9 else "下轨附近" if bb_pct < 0.1 else "中轨附近"
+            # 布林带位置判断 - 30分钟
+            bb_position_30m = 'N/A'
+            if bb_upper_30m and bb_middle_30m and bb_lower_30m:
+                bb_width_30m = bb_upper_30m - bb_lower_30m
+                bb_pct = (price - bb_lower_30m) / bb_width_30m if bb_width_30m > 0 else 0.5
+                bb_position_30m = "上轨附近" if bb_pct > 0.9 else "下轨附近" if bb_pct < 0.1 else "中轨附近"
             
-            # ATR波动性判断 - 15分钟
-            volatility_15m = 'N/A'
-            if atr_15m:
-                atr_pct = (atr_15m / price) * 100
+            # ATR波动性判断 - 5分钟
+            volatility_5m = 'N/A'
+            if atr_5m:
+                atr_pct = (atr_5m / price) * 100
                 if atr_pct > 2:
-                    volatility_15m = "高波动"
+                    volatility_5m = "高波动"
                 elif atr_pct > 1:
-                    volatility_15m = "中等波动"
+                    volatility_5m = "中等波动"
                 else:
-                    volatility_15m = "低波动"
+                    volatility_5m = "低波动"
             
             # 获取市场深度和情绪数据
             orderbook = pair.get('orderbook', {})
@@ -487,10 +360,35 @@ class LLMDecisionEngine:
             # 分析市场情绪
             sentiment = self._analyze_market_sentiment(orderbook, funding_rate, open_interest, liquidations, recent_trades)
             
+            # 获取交易规则
+            from config import TRADING_RULES
+            trading_rules = TRADING_RULES.get(instId, {})
+            min_sz = trading_rules.get('minSz', '1')
+            tick_sz = trading_rules.get('tickSz', '0.0001')
+            lot_sz = trading_rules.get('lotSz', '1')
+            ct_val = trading_rules.get('ctVal', '1.0')
+            ct_val_ccy = trading_rules.get('ctValCcy', instId.split('-')[0])
+
+            # 计算合约价值
+            # 对于SWAP合约，ctVal是每张合约代表的币的数量 (e.g., 100 XRP)
+            # 合约价值 (USDT) = ctVal * price
+            contract_value_usdt = float(ct_val) * price
+            
             # ============ 组装输出（完全参照llm_prompt_generator.py的格式）============
             pair_summary = f"""
 {instId}:
-  当前价格: ${price:.2f}
+  当前价格: ${price:.4f}
+  
+  【交易要求】
+    价格精度(tickSz): {tick_sz}
+    数量精度(lotSz): {lot_sz}
+    最小下单量(minSz): {min_sz} 张
+    合约面值(ctVal): 1张 = {ct_val} {ct_val_ccy}
+    当前合约价值: 1张 ≈ ${contract_value_usdt:.2f} USDT (基于当前价格)
+    
+    计算公式: 张数 = (投入的USDT金额) / (当前价格 * 合约面值)
+    例如: 张数 = (amount_usdt * leverage) / ({price:.4f} * {ct_val})
+    ⚠️  计算出的张数必须 ≥ {min_sz} 张，否则无法开仓。
   
   【1分钟周期】
     RSI(14): {f'{rsi_1m:.2f}' if rsi_1m is not None else 'N/A'}
@@ -498,22 +396,22 @@ class LLMDecisionEngine:
     EMA(26): {f'{ema_26_1m:.2f}' if ema_26_1m is not None else 'N/A'}
     趋势: {trend_1m}
   
-  【15分钟周期】
-    RSI(14): {f'{rsi_15m:.2f}' if rsi_15m is not None else 'N/A'}{f' ({rsi_status_15m})' if rsi_status_15m != 'N/A' else ''}
-    MACD线: {f'{macd_line_15m:.2f}' if macd_line_15m is not None else 'N/A'}
-    MACD信号: {f'{macd_signal_15m:.2f}' if macd_signal_15m is not None else 'N/A'}
-    MACD柱: {f'{macd_histogram_15m:.2f}' if macd_histogram_15m is not None else 'N/A'}{f' ({macd_status_15m})' if macd_status_15m != 'N/A' else ''}
-    布林带上轨: {f'{bb_upper_15m:.2f}' if bb_upper_15m is not None else 'N/A'}
-    布林带下轨: {f'{bb_lower_15m:.2f}' if bb_lower_15m is not None else 'N/A'}{f' ({bb_position_15m})' if bb_position_15m != 'N/A' and bb_middle_15m else ''}
-    ATR(14): {f'{atr_15m:.2f}' if atr_15m is not None else 'N/A'}{f' ({volatility_15m})' if volatility_15m != 'N/A' else ''}
+  【5分钟周期】
+    RSI(14): {f'{rsi_5m:.2f}' if rsi_5m is not None else 'N/A'}{f' ({rsi_status_5m})' if rsi_status_5m != 'N/A' else ''}
+    MACD线: {f'{macd_line_5m:.2f}' if macd_line_5m is not None else 'N/A'}
+    MACD信号: {f'{macd_signal_5m:.2f}' if macd_signal_5m is not None else 'N/A'}
+    MACD柱: {f'{macd_histogram_5m:.2f}' if macd_histogram_5m is not None else 'N/A'}{f' ({macd_status_5m})' if macd_status_5m != 'N/A' else ''}
+    布林带上轨: {f'{bb_upper_5m:.2f}' if bb_upper_5m is not None else 'N/A'}
+    布林带下轨: {f'{bb_lower_5m:.2f}' if bb_lower_5m is not None else 'N/A'}{f' ({bb_position_5m})' if bb_position_5m != 'N/A' and bb_middle_5m else ''}
+    ATR(14): {f'{atr_5m:.2f}' if atr_5m is not None else 'N/A'}{f' ({volatility_5m})' if volatility_5m != 'N/A' else ''}
   
-  【1小时周期】
-    RSI(14): {f'{rsi_1h:.2f}' if rsi_1h is not None else 'N/A'}{f' ({rsi_status_1h})' if rsi_status_1h != 'N/A' else ''}
-    EMA(50): {f'{ema_50_1h:.2f}' if ema_50_1h is not None else 'N/A'}
-    EMA(200): {'N/A' if ema_200_1h is None else f'{ema_200_1h:.2f}'}
-    ATR(14): {f'{atr_1h:.2f}' if atr_1h is not None else 'N/A'}
-    趋势: {'N/A' if (ema_50_1h is None or ema_200_1h is None) else trend_1h}
-    形态: {pattern_1h}
+  【30分钟周期】
+    RSI(14): {f'{rsi_30m:.2f}' if rsi_30m is not None else 'N/A'}{f' ({rsi_status_30m})' if rsi_status_30m != 'N/A' else ''}
+    EMA(50): {f'{ema_50_30m:.2f}' if ema_50_30m is not None else 'N/A'}
+    EMA(200): {'N/A' if ema_200_30m is None else f'{ema_200_30m:.2f}'}
+    ATR(14): {f'{atr_30m:.2f}' if atr_30m is not None else 'N/A'}
+    趋势: {'N/A' if (ema_50_30m is None or ema_200_30m is None) else trend_30m}
+    形态: {pattern_30m}
 """
             
             # 添加市场深度分析
@@ -652,47 +550,49 @@ class LLMDecisionEngine:
         result = response.json()
         return result['response']
     
-    def _parse_response(self, response: str) -> List[Dict]:
+    def _parse_response(self, response: str, balance: Optional[float] = None) -> List[Dict]:
         """
         解析LLM响应
         :param response: LLM返回的文本
+        :param balance: 当前可用余额，用于计算 amount_usdt
         :return: 交易决策列表
         """
         try:
-            # 尝试提取JSON数组
-            start = response.find('[')
-            end = response.rfind(']') + 1
+            # 移除代码块标记
+            response = response.strip().replace('```json', '').replace('```', '').strip()
             
-            if start == -1 or end == 0:
-                # 尝试单个对象
-                start = response.find('{')
-                end = response.rfind('}') + 1
-                
-                if start == -1 or end == 0:
-                    print("⚠️  无法在响应中找到JSON")
-                    print(f"   LLM响应前200字符: {response[:200]}")
-                    return []
-                
-                json_str = response[start:end]
-                decision = json.loads(json_str)
-                return [decision]
+            # 找到JSON数组的起始和结束位置
+            json_start = response.find('[')
+            json_end = response.rfind(']')
             
-            json_str = response[start:end]
+            if json_start == -1 or json_end == -1:
+                print("⚠️ LLM响应中未找到有效的JSON数组。")
+                return []
+            
+            json_str = response[json_start:json_end+1]
+            
+            # 解析JSON
             decisions = json.loads(json_str)
             
-            # 验证格式
+            if not isinstance(decisions, list):
+                print(f"⚠️ LLM响应解析结果不是列表: {type(decisions)}")
+                return []
+                
             valid_decisions = []
             for d in decisions:
                 if self._validate_decision(d):
                     valid_decisions.append(d)
-                else:
-                    print(f"⚠️  无效的决策格式: {d}")
             
             return valid_decisions
             
-        except Exception as e:
-            print(f"❌ 解析LLM响应失败: {e}")
+        except json.JSONDecodeError as e:
+            print(f"❌ LLM响应JSON解析失败: {e}")
             print(f"   原始响应: {response[:500]}...")
+            return []
+        except Exception as e:
+            print(f"❌ 解析LLM响应时发生未知错误: {e}")
+            import traceback
+            traceback.print_exc()
             return []
     
     def _analyze_market_sentiment(self, orderbook: Dict, funding_rate: Dict, 
@@ -797,10 +697,16 @@ class LLMDecisionEngine:
         if not (0 <= decision['confidence'] <= 1):
             return False
         
-        # 对于非 'hold' 决策，验证 amount_usdt 或 margin_ratio
-        if decision['decision'] != 'hold':
-            if 'amount_usdt' not in decision and 'margin_ratio' not in decision:
-                print(f"⚠️  决策 {decision['instId']} ({decision['decision']}) 缺少 'amount_usdt' 或 'margin_ratio'")
+        # 对于开仓决策 ('buy', 'sell', 'long', 'short')，验证 amount_usdt
+        if decision['decision'] in ['buy', 'sell', 'long', 'short']:
+            if 'amount_usdt' not in decision:
+                print(f"⚠️ 决策 {decision.get('instId')} 缺少 'amount_usdt'")
                 return False
         
+        # 对于平仓决策, 验证 'size' 或 'close_ratio'
+        if decision['decision'] in ['close_long', 'close_short']:
+            if 'close_ratio' not in decision:
+                print(f"⚠️ 平仓决策 {decision.get('instId')} 缺少 'close_ratio'")
+                return False
+
         return True

@@ -50,21 +50,15 @@ class AutoTradingBot:
         print("✅ 所有模块初始化完成!\n")
 
     def _collect_market_data(self) -> Dict:
-        """收集市场数据"""
-        all_pairs_data = []
+        """收集市场数据（并行优化版本）"""
         current_positions = self.trader.get_positions()
         
         # 从持仓和关注列表中获取所有需要查询的instId
         inst_ids_in_positions = {pos['instId'] for pos in current_positions}
-        inst_ids_to_fetch = set(WATCH_LIST) | inst_ids_in_positions
+        inst_ids_to_fetch = list(set(WATCH_LIST) | inst_ids_in_positions)
 
-        for instId in inst_ids_to_fetch:
-            try:
-                pair_data = self.collector.get_data_for_llm(instId)
-                all_pairs_data.append(pair_data)
-            except Exception as e:
-                print(f"  - ❌ 采集 {instId} 数据失败: {e}")
-                all_pairs_data.append({"instId": instId, "status": "error", "message": str(e)})
+        # 并行获取所有交易对的数据
+        all_pairs_data = self.collector.get_multiple_data_for_llm(inst_ids_to_fetch, verbose=False)
 
         # 获取最新的持仓和盈亏
         current_prices = {

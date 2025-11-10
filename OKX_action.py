@@ -40,6 +40,25 @@ class OKXTrader:
             print(f"❌ 调用API获取交易规则时发生错误: {e}")
             return None
 
+    def get_ticker(self, instId):
+        """
+        获取单个产品的最新标记价格信息
+        :param instId: 产品ID, e.g., "BTC-USDT-SWAP"
+        :return: Ticker信息字典, 或在失败时返回None
+        """
+        try:
+            # 使用 get_mark_price 获取标记价格, 因为 get_ticker 在某些SDK版本中可能不存在
+            result = self.public_api.get_mark_price(instType='SWAP', instId=instId)
+            if result['code'] == '0' and result['data']:
+                # 返回的数据结构中，价格字段是 markPx
+                return result['data'][0]
+            else:
+                print(f"❌ 获取标记价格失败 ({instId}): {result.get('msg', '未知错误')}")
+                return None
+        except Exception as e:
+            print(f"❌ 调用API获取标记价格时发生错误 ({instId}): {e}")
+            return None
+
     def get_market_ticker(self, instType, instFamily=None, instId=None):
         """
         获取市场最新价格

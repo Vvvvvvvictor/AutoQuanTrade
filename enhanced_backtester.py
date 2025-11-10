@@ -28,7 +28,8 @@ class EnhancedTradingSystem:
                  summary_file: str = "strategy_summary_live.txt",
                  evaluation_interval_hours: int = 3,
                  decision_interval_minutes: int = 15,
-                 use_demo: bool = True):
+                 use_demo: bool = True,
+                 verbose: bool = False):
         """初始化交易系统"""
         self.trading_pairs = trading_pairs or [p for p in WATCH_LIST if 'SWAP' in p]
         self.log_file = log_file
@@ -36,6 +37,7 @@ class EnhancedTradingSystem:
         self.evaluation_interval = timedelta(hours=evaluation_interval_hours)
         self.decision_interval = timedelta(minutes=decision_interval_minutes)
         self.use_demo = use_demo
+        self.verbose = verbose
 
         print(f"\n{'='*80}")
         print(f"🚀 初始化增强版实时交易系统")
@@ -45,7 +47,7 @@ class EnhancedTradingSystem:
         print(f"   策略评估间隔: {evaluation_interval_hours} 小时")
         print(f"{'='*80}\n")
 
-        self.data_collector = MarketDataCollector(**OKX_CONFIG)
+        self.data_collector = MarketDataCollector(**OKX_CONFIG, verbose=verbose)
         self.prompt_generator = LLMPromptGenerator(self.data_collector)
         self.llm_engine = LLMDecisionEngine(**LLM_CONFIG)
         self.api_trader = ApiTrader(log_file=self.log_file, use_demo=use_demo)
@@ -60,21 +62,28 @@ class EnhancedTradingSystem:
         print(f"   初始总权益: ${self.initial_equity:.2f} USDT\n")
 
     def collect_market_data(self) -> Dict:
-        """收集所有交易对的实时市场数据"""
+        """收集所有交易对的实时市场数据（完整版，包含格式化的市场分析）"""
         print(f"\n{'─'*80}")
         print(f"📊 采集实时市场数据...")
         print(f"{'─'*80}")
         
-        all_pairs_data = []
-        for instId in self.trading_pairs:
-            try:
-                print(f"  - 采集 {instId}...")
-                pair_data = self.data_collector.get_data_for_llm(instId)
-                all_pairs_data.append(pair_data)
-                print(f"    ✅ 成功")
-            except Exception as e:
-                print(f"    ❌ 失败: {e}")
-                all_pairs_data.append({"instId": instId, "status": "error", "message": str(e)})
+        # 使用并行方法批量获取所有交易对的数据
+        all_pairs_data = self.data_collector.get_multiple_data_for_llm(self.trading_pairs)
+        
+        # 为每个交易对生成格式化的市场分析文本（使用已获取的数据）
+        market_analysis_texts = []
+        for pair_data in all_pairs_data:
+            instId = pair_data.get('instId')
+            if pair_data.get('status') == 'success':
+                # 使用 prompt_generator 的格式化方法，但传入已获取的数据
+                try:
+                    analysis_text = self.prompt_generator.format_market_analysis_from_data(pair_data)
+                    market_analysis_texts.append(analysis_text)
+                except Exception as e:
+                    print(f"  ⚠️  {instId} 格式化失败: {e}")
+                    market_analysis_texts.append(f"{instId}: 数据格式化失败 - {e}")
+            else:
+                market_analysis_texts.append(f"{instId}: 数据采集失败")
 
         balance = self.api_trader.get_balance()
         equity = self.api_trader.get_total_equity()
@@ -83,6 +92,7 @@ class EnhancedTradingSystem:
         return {
             "timestamp": datetime.now().isoformat(),
             "trading_pairs": all_pairs_data,
+            "market_analysis_texts": market_analysis_texts,  # 新增：格式化的分析文本
             "open_positions": list(positions.values()),
             "available_balance_usdt": balance,
             "total_equity_usdt": equity
@@ -107,26 +117,9 @@ class EnhancedTradingSystem:
         # 格式化持仓信息
         position_summary = self._format_positions(positions)
         
-        # 使用 llm_prompt_generator 为每个交易对生成详细的市场分析
-        market_analysis_sections = []
-        for pair_data in market_data.get('trading_pairs', []):
-            instId = pair_data.get('instId')
-            if instId:
-                print(f"  - 生成 {instId} 的市场分析...")
-                try:
-                    # 使用 generate_trading_prompt 生成市场分析部分（不包含header）
-                    pair_analysis = self.prompt_generator.generate_trading_prompt(
-                        instId=instId,
-                        prediction_window="15-30分钟",
-                        include_header=False  # 只获取市场分析部分
-                    )
-                    market_analysis_sections.append(pair_analysis)
-                except Exception as e:
-                    print(f"    ❌ 生成失败: {e}")
-                    market_analysis_sections.append(f"{instId}: 数据采集失败 - {e}")
-        
-        # 组合所有市场分析
-        market_analysis = "\n\n".join(market_analysis_sections) if market_analysis_sections else "暂无市场数据"
+        # 使用已经在 collect_market_data 中生成的市场分析文本
+        market_analysis_texts = market_data.get('market_analysis_texts', [])
+        market_analysis = "\n\n".join(market_analysis_texts) if market_analysis_texts else "暂无市场数据"
         
         # 构建完整的prompt
         prompt = f"""{base_prompt}
@@ -167,13 +160,15 @@ class EnhancedTradingSystem:
             unrealized_pnl = pos.get('unrealized_pnl', 0)
             unrealized_pnl_percent = pos.get('unrealized_pnl_percent', 0)
             
+            posSide = pos.get('posSide', 'N/A') # long 或 short
+            
             unit = "张" if 'SWAP' in instId else "个"
             
             total_value += position_value
             total_unrealized_pnl += unrealized_pnl
             
             lines.append(
-                f"  {instId}: {amount:.4f} {unit} | "
+                f"  {instId} ({posSide.upper()}): {amount:.4f} {unit} | "
                 f"成本: ${avg_price:.4f} | 当前: ${current_price:.4f} | "
                 f"市值: ${position_value:.2f} | "
                 f"盈亏: ${unrealized_pnl:+.2f} ({unrealized_pnl_percent:+.2f}%)"
@@ -198,8 +193,8 @@ class EnhancedTradingSystem:
                 'current_positions': market_data.get('open_positions', [])
             }
             
-            # 使用 call_llm_with_raw_prompt 方法
-            decisions = self.llm_engine.call_llm_with_raw_prompt(llm_market_data)
+            # 使用 call_llm 方法
+            decisions = self.llm_engine.call_llm(llm_market_data)
             
             print(f"✅ LLM返回 {len(decisions)} 个交易决策")
             
@@ -221,9 +216,94 @@ class EnhancedTradingSystem:
     def execute_decisions(self, decisions: List[Dict]):
         """执行交易决策"""
         print("\n💹 执行决策...")
+        
+        if not decisions:
+            print("  ⚠️  无决策可执行")
+            return
+        
         for decision in decisions:
+            instId = decision.get('instId', '')
             action = decision.get('decision', 'hold')
-            print(f"  - {decision.get('instId')}: {action}")
+            reasoning = decision.get('reasoning', '')
+            
+            print(f"\n  {'─'*76}")
+            print(f"  📌 {instId}: {action.upper()}")
+            print(f"     理由: {reasoning[:80]}{'...' if len(reasoning) > 80 else ''}")
+            
+            # 如果是hold，跳过
+            if action == 'hold':
+                print(f"  ✅ 保持观望")
+                continue
+            
+            # 处理开仓/平仓决策
+            try:
+                if action in ['long', 'short']:
+                    # 开仓逻辑
+                    amount_usdt = decision.get('amount_usdt')
+                    leverage = decision.get('leverage', 10)
+
+                    if not amount_usdt or amount_usdt <= 0:
+                        print(f"  ⚠️  无效的开仓金额 ({amount_usdt})，跳过")
+                        continue
+                    
+                    print(f"  📊 交易参数:")
+                    print(f"     金额: ${amount_usdt:.2f} USDT")
+                    print(f"     杠杆: {leverage}x")
+
+                    # 执行开仓
+                    result = self.api_trader.execute_trade(
+                        instId=instId,
+                        action=action,
+                        amount_usdt=amount_usdt,
+                        leverage=str(leverage),
+                        reasoning=reasoning,
+                        timestamp=datetime.now()
+                    )
+                    
+                    if result.get('status') == 'success':
+                        print(f"  ✅ {action.upper()} 成功!")
+                    else:
+                        print(f"  ❌ {action.upper()} 失败: {result.get('message', 'Unknown error')}")
+                
+                elif action in ['close_long', 'close_short']:
+                    # 平仓逻辑
+                    posSide = 'long' if action == 'close_long' else 'short'
+                    existing_pos = self.api_trader.get_position(instId, posSide)
+                    
+                    if not existing_pos:
+                        print(f"  ⚠️  没有 {posSide} 持仓可平")
+                        continue
+                    
+                    # 默认平掉所有仓位
+                    size_to_close = decision.get('size', 'all') 
+                    
+                    current_pos_size = existing_pos.get('pos', '0')
+                    print(f"  📊 平仓参数:")
+                    print(f"     持仓方向: {posSide.upper()}")
+                    print(f"     当前持仓: {current_pos_size} 张")
+                    print(f"     计划平仓: {size_to_close} 张")
+                    
+                    # 执行平仓
+                    result = self.api_trader.execute_trade(
+                        instId=instId,
+                        action=action,
+                        size=size_to_close, # 'all' 或具体张数
+                        reasoning=reasoning,
+                        timestamp=datetime.now()
+                    )
+                    
+                    if result.get('status') == 'success':
+                        print(f"  ✅ 平仓成功!")
+                    else:
+                        print(f"  ❌ 平仓失败: {result.get('message', 'Unknown error')}")
+                
+                else:
+                    print(f"  ⚠️  未知操作: {action}")
+            
+            except Exception as e:
+                print(f"  ❌ 执行 {action} 时出错: {e}")
+                import traceback
+                traceback.print_exc()
 
     def evaluate_strategy(self):
         """评估策略并生成经验总结"""
@@ -266,12 +346,17 @@ class EnhancedTradingSystem:
         
         try:
             while True:
+                cycle_start_time = datetime.now()
+                
                 print(f"\n{'#'*80}")
                 print(f"# 决策周期 #{self.decision_count + 1}")
                 print(f"{'#'*80}")
                 
+                start_time = time.time()
                 market_data = self.collect_market_data()
+                print(f"   采集市场数据时间: {time.time() - start_time:.2f} 秒")
                 prompt = self.generate_prompt(market_data)
+                print(f"   生成prompt时间: {time.time() - start_time:.2f} 秒")
                 decisions = self.call_llm(prompt, market_data)
                 self.execute_decisions(decisions)
                 self.show_status()
@@ -281,8 +366,15 @@ class EnhancedTradingSystem:
                 if (datetime.now() - self.last_evaluation_time) >= self.evaluation_interval:
                     self.evaluate_strategy()
                 
-                print(f"\n⏰ 等待{self.decision_interval.seconds}秒...")
-                time.sleep(self.decision_interval.seconds)
+                # 计算已经花费的时间，确保严格按照间隔执行
+                cycle_elapsed = (datetime.now() - cycle_start_time).total_seconds()
+                sleep_time = max(0, self.decision_interval.total_seconds() - cycle_elapsed)
+                
+                if sleep_time > 0:
+                    print(f"\n⏰ 本周期用时 {cycle_elapsed:.1f}秒，等待 {sleep_time:.1f}秒 到下个周期...")
+                    time.sleep(sleep_time)
+                else:
+                    print(f"\n⚠️  本周期用时 {cycle_elapsed:.1f}秒，已超过设定间隔 {self.decision_interval.total_seconds():.0f}秒，立即开始下个周期")
                 
         except KeyboardInterrupt:
             print("\n\n⚠️  停止系统...")
@@ -299,8 +391,9 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description='增强版实时交易系统')
     parser.add_argument('--demo', action='store_true', default=True)
     parser.add_argument('--real', action='store_true')
-    parser.add_argument('--interval', type=int, default=15)
-    parser.add_argument('--eval-hours', type=int, default=3)
+    parser.add_argument('--interval', type=int, default=10)
+    parser.add_argument('--eval-hours', type=int, default=1)
+    parser.add_argument('--quiet', action='store_true', help='关闭详细日志输出')
     args = parser.parse_args()
     
     use_demo = not args.real
@@ -317,7 +410,8 @@ if __name__ == '__main__':
         summary_file="strategy_summary_live.txt",
         evaluation_interval_hours=args.eval_hours,
         decision_interval_minutes=args.interval,
-        use_demo=use_demo
+        use_demo=use_demo,
+        verbose=not args.quiet  # 通过 --quiet 参数控制
     )
     
     system.run()
